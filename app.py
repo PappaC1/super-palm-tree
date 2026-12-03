@@ -6,7 +6,7 @@ st.set_page_config(page_title="SA Formgrids Analyzer", layout="wide")
 st.title("🇿🇦 SA Formline & Lengths Behind Analyzer")
 
 
-def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
+def parse_formgrids_v6(raw_text: str) -> pd.DataFrame:
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     todays_runners = {}
     current_runner = None
@@ -27,6 +27,7 @@ def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
         "FORMLINES",
         "RESULTS",
         "ENTRIES",
+        "BET NOTE",
     }
 
     def is_valid_name(name: str) -> bool:
@@ -35,22 +36,42 @@ def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
             return False
         if any(
             term in name
-            for term in ["COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT"]
+            for term in ["COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT", "WATCHLIST"]
         ):
             return False
         return True
 
-    # PASS 1: Identify ONLY the horses actually running in today's race
-    # Matches numbered racecard rows like "1 SECRET ERUPTION" or "2 WHAT THE FLUFF ..."
+    # PASS 1: Detect Today's Racecard Runners
+    # Matches both:
+    # A) "form1.60  7  LUCA DA WHEELS  28 Bet note"
+    # B) Standard "7  LUCA DA WHEELS  ..."
     for line in lines:
-        upper_line = line.upper()
-        rc_match = re.match(
-            r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)(?:\s+\(|$|\s+\d|\s+[A-Z][a-z]+)",
+        # Pattern A: Formgrids mobile racecard row with 'Bet note' or 'form...' prefix
+        fg_rc = re.search(
+            r"(?:form\d+\.\d+\s+|^\s*)(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:\d{1,3}\s+Bet note|\(\d+\)|\d{2}\s*\(\d+\))",
             line,
         )
-        if rc_match:
-            h_no = int(rc_match.group(1))
-            h_name = re.sub(r"\s+", " ", rc_match.group(2)).strip().upper()
+        if fg_rc:
+            h_no = int(fg_rc.group(1))
+            h_name = re.sub(r"\s+", " ", fg_rc.group(2)).strip().upper()
+            if is_valid_name(h_name) and h_name not in todays_runners:
+                todays_runners[h_name] = {
+                    "No": h_no,
+                    "Horse": h_name,
+                    "Margins": [],
+                    "Formline_Winners": 0,
+                    "Formline_Placers": 0,
+                }
+            continue
+
+        # Pattern B: Fallback plain numbered row at start of line
+        plain_rc = re.match(
+            r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)(?:\s+\d|\s*$)",
+            line,
+        )
+        if plain_rc:
+            h_no = int(plain_rc.group(1))
+            h_name = re.sub(r"\s+", " ", plain_rc.group(2)).strip().upper()
             if is_valid_name(h_name) and h_name not in todays_runners:
                 todays_runners[h_name] = {
                     "No": h_no,
@@ -64,13 +85,16 @@ def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
     for i, line in enumerate(lines):
         upper_line = line.upper()
 
-        # Check if this line introduces one of today's runners (e.g., "· SECRET ERUPTION" or "2 WHAT THE FLUFF")
+        # Check if this line introduces one of today's runners
         for r_name in todays_runners:
-            if re.match(rf"^(?:[·•\-\*]|\d{{1,2}})\s*{re.escape(r_name)}\b", upper_line):
+            if re.search(
+                rf"(?:^|[·•\-\*]|\b\d{{1,2}})\s*{re.escape(r_name)}\b",
+                upper_line,
+            ):
                 current_runner = r_name
                 break
 
-        # Also check if a past race date header has one of today's runners right underneath
+        # Also check date header followed by runner name on next line
         if re.match(r"^\d{4}-\d{2}-\d{2}\s+[A-Za-z\s]+\s+\d{3,4}", line):
             if i + 1 < len(lines):
                 next_upper = re.sub(r"\s+", " ", lines[i + 1]).strip().upper()
@@ -78,8 +102,8 @@ def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
                     current_runner = next_upper
 
         # Extract LBH from Racecard/Result row for today's runner
-        race_lbh = re.match(
-            r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
+        race_lbh = re.search(
+            r"\b(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
             line,
         )
         if race_lbh:
@@ -90,7 +114,7 @@ def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
                 current_runner = h_name
             continue
 
-        # Extract Formline stats and credit them ONLY to the current runner in today's race
+        # Extract Formline stats and credit them ONLY to the current runner
         fl_row = re.match(
             r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
             upper_line,
@@ -128,8 +152,8 @@ def score_runners(df: pd.DataFrame) -> pd.DataFrame:
 
 # --- Mobile UI ---
 st.markdown(
-    "**Ready v5:** Paste today's **Racecard** first, then paste the"
-    " **Formlines** below it. Only today's runners will be ranked."
+    "**Ready v6:** Paste today's **Racecard** first, then paste the"
+    " **Formlines** below it."
 )
 
 if "paste_box" not in st.session_state:
@@ -149,16 +173,16 @@ pasted_data = st.text_area(
     "Tap & hold inside box -> Paste:",
     key="paste_box",
     height=200,
-    placeholder="1. Paste Racecard (1..6)\n2. Paste Formlines underneath...",
+    placeholder="1. Paste Racecard\n2. Paste Formlines underneath...",
 )
 
 if analyze_clicked:
     if pasted_data.strip():
-        parsed_df = parse_formgrids_locked(pasted_data)
+        parsed_df = parse_formgrids_v6(pasted_data)
         if parsed_df.empty:
             st.warning(
                 "No numbered racecard runners detected. Make sure you paste"
-                " the numbered Racecard list first!"
+                " the Racecard first!"
             )
         else:
             scored_df = score_runners(parsed_df)
@@ -177,3 +201,4 @@ if analyze_clicked:
             )
     else:
         st.error("Paste your copied Formgrids text first.")
+
