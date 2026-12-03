@@ -1,4 +1,3 @@
-
 import re
 import pandas as pd
 import streamlit as st
@@ -7,140 +6,123 @@ st.set_page_config(page_title="SA Formgrids Analyzer", layout="wide")
 st.title("🇿🇦 SA Formline & Lengths Behind Analyzer")
 
 
-def parse_formgrids_mobile(raw_text: str) -> pd.DataFrame:
-    """Parses exact Formgrids mobile copy-paste format:
+def parse_formgrids_all(raw_text: str) -> pd.DataFrame:
+    """Handles Formgrids single-line and multi-line mobile pastes:
 
-    - Bullet headers: '· HORSE NAME'
-    - Formline tables: 'Coming out to win/2nd  Wins  2nd's  Form source'
-    - Past runs: '2026-10-14 Durbanville  1000  1 (11) 9.1%' + Horse Name
+    - Formline rows: '· LUCA DA WHEELS   1   LUCA DA WHEELS   4   1.60   4   57.5'
+    - Race table rows: '2 WHAT THE FLUFF ... -0.50 87.55'
+    - Past race headers: '2026-09-18 Fairview 2000 1 (10) 10%' + 'SECRET ERUPTION'
     """
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     horses = {}
-    current_horse = None
-    in_formline_section = False
+    current_source_horse = None
 
-    # Ignore column headers and UI noise
-    ignore_exact = {
-        "COMING OUT TO WIN/2ND",
-        "WINS",
-        "2ND'S",
-        "FORM SOURCE",
-        "FIN LBH",
-        "DR WGHT",
-        "FIN LBH DR WGHT",
-    }
+    def ensure_horse(name: str, no: int = 0):
+        name = re.sub(r"\s+", " ", name).strip().upper()
+        if len(name) < 3 or name in {
+            "COMING OUT TO WIN/2ND",
+            "WINS",
+            "2ND'S",
+            "FORM SOURCE",
+            "FIN LBH",
+            "DR WGHT",
+        }:
+            return None
+        if name not in horses:
+            horses[name] = {
+                "No": no,
+                "Horse": name,
+                "Margins": [],
+                "Formline_Winners": 0,
+                "Formline_Placers": 0,
+            }
+        elif no > 0 and horses[name]["No"] == 0:
+            horses[name]["No"] = no
+        return name
 
     for i, line in enumerate(lines):
         upper_line = line.upper()
 
-        if "COMING OUT TO WIN/2ND" in upper_line:
-            in_formline_section = True
-            continue
-
-        if upper_line in ignore_exact:
-            continue
-
-        # 1. Detect bulleted horse entry: "· IMPOSE" or "• BURSTURBUBBLE"
-        bullet_match = re.match(r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-]{2,25})$", upper_line)
-        if bullet_match:
-            h_name = bullet_match.group(1).strip()
-
-            # Check if the next lines contain Formline stats (Wins, Form Source, 2nd's, LBH)
-            # Example from screenshot: "1   RUMBO RUSSI   4   2.60   2   54.5*2.5"
-            next_block = " ".join(lines[i + 1 : i + 3])
-            fl_match = re.search(
-                r"\b(\d+)\s+[A-Z\s\'\-]+\s+(\d+)\s+(\d+\.\d{2})\b",
-                next_block.upper(),
-            )
-
-            if fl_match and in_formline_section and current_horse:
-                # This bullet is a Formline horse under the main runner!
-                wins = int(fl_match.group(1))
-                seconds = int(fl_match.group(2))
-                lbh = float(fl_match.group(3))
-
-                horses[current_horse]["Formline_Winners"] += wins
-                horses[current_horse]["Formline_Placers"] += seconds
-                horses[current_horse]["Formline_LBHs"].append(lbh)
-            else:
-                # This bullet is a main runner being analyzed
-                in_formline_section = False
-                current_horse = h_name
-                if current_horse not in horses:
-                    horses[current_horse] = {
-                        "Horse": current_horse,
-                        "Distances": [],
-                        "Margins": [],
-                        "Formline_Winners": 0,
-                        "Formline_Placers": 0,
-                        "Formline_LBHs": [],
-                    }
-            continue
-
-        # 2. Detect Past Run line: "2026-10-14 Durbanville   1000   1 (11) 9.1%"
-        run_match = re.match(
-            r"^\d{4}-\d{2}-\d{2}\s+[A-Za-z\s]+\s+(\d{3,4})\s+(\d+)\s*\(\d+\)",
+        # 1. Match Race Table Row: "2 WHAT THE FLUFF ... -0.50 87.55"
+        race_row = re.match(
+            r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
             line,
         )
-        if run_match:
-            dist = int(run_match.group(1))
-            fin_pos = int(run_match.group(2))
+        if race_row:
+            h_no = int(race_row.group(1))
+            h_name = ensure_horse(race_row.group(2), h_no)
+            lbh = float(race_row.group(3))
+            if h_name:
+                horses[h_name]["Margins"].append(0.0 if lbh <= 0 else lbh)
+                current_source_horse = h_name
+            continue
 
-            # Check if the horse's name appears right below this run line
-            if i + 1 < len(lines):
-                possible_name = lines[i + 1].upper().strip()
-                if re.match(r"^[A-Z][A-Z\s\'\-]{2,25}$", possible_name) and possible_name not in ignore_exact:
-                    current_horse = possible_name
-                    in_formline_section = False
-                    if current_horse not in horses:
-                        horses[current_horse] = {
-                            "Horse": current_horse,
-                            "Distances": [],
-                            "Margins": [],
-                            "Formline_Winners": 0,
-                            "Formline_Placers": 0,
-                            "Formline_LBHs": [],
-                        }
+        # 2. Match Single-Line Formline Row from your screenshot:
+        # "· LUCA DA WHEELS   1   LUCA DA WHEELS   4   1.60   4   57.5"
+        fl_single_line = re.match(
+            r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
+            upper_line,
+        )
+        if fl_single_line:
+            runner_coming_out = fl_single_line.group(1).strip()
+            wins = int(fl_single_line.group(2))
+            form_source_horse = fl_single_line.group(3).strip()
+            fin_pos = int(fl_single_line.group(4))
+            lbh = float(fl_single_line.group(5))
 
-            # Look for beaten length (e.g., 2.60 or 0.00 if 1st) on the line
-            lb_match = re.search(r"\b(\d{1,2}\.\d{2})\b", line)
-            margin = 0.0 if fin_pos == 1 else (float(lb_match.group(1)) if lb_match else 2.5)
+            # Credit the Form Source horse (or current race runner)
+            target = ensure_horse(
+                current_source_horse
+                if current_source_horse
+                else form_source_horse
+            )
+            if target:
+                horses[target]["Formline_Winners"] += wins
+                if fin_pos in (2, 3):
+                    horses[target]["Formline_Placers"] += 1
+                horses[target]["Margins"].append(0.0 if lbh <= 0 else lbh)
 
-            if current_horse:
-                horses[current_horse]["Distances"].append(dist)
-                horses[current_horse]["Margins"].append(margin)
+            # Also record the runner coming out if it's in today's race
+            co_name = ensure_horse(runner_coming_out)
+            if co_name:
+                horses[co_name]["Margins"].append(0.0 if lbh <= 0 else lbh)
+            continue
+
+        # 3. Match Past Race Date Header: "2026-09-18 Fairview 2000 1 (10) 10%"
+        date_row = re.match(
+            r"^\d{4}-\d{2}-\d{2}\s+[A-Za-z\s]+\s+\d{3,4}\s+\d+\s*\(\d+\)",
+            line,
+        )
+        if date_row and i + 1 < len(lines):
+            next_name = ensure_horse(lines[i + 1])
+            if next_name:
+                current_source_horse = next_name
+            continue
+
+        # 4. Match Plain Runner Header: "2 WHAT THE FLUFF" or "· SECRET ERUPTION"
+        plain_header = re.match(
+            r"^(?:(\d{1,2})|[·•\-\*])\s*([A-Z][A-Z\s\'\-]{2,25})$", upper_line
+        )
+        if plain_header:
+            h_no = int(plain_header.group(1)) if plain_header.group(1) else 0
+            h_name = ensure_horse(plain_header.group(2), h_no)
+            if h_name:
+                current_source_horse = h_name
 
     return pd.DataFrame(list(horses.values()))
 
 
 def score_runners(df: pd.DataFrame) -> pd.DataFrame:
-    """Scores runners using Distance-Adjusted Lengths Behind + Formline Wins/2nds."""
     if df.empty:
         return df
 
-    adj_lb_list = []
-    for _, row in df.iterrows():
-        # Combine direct race margins and Formline LBH values
-        all_margins = row["Margins"] + row["Formline_LBHs"]
-        dists = row["Distances"] if row["Distances"] else [1200] * len(all_margins)
+    df["Avg_LBH"] = df["Margins"].apply(
+        lambda m: round(sum(m) / len(m), 2) if m else 3.0
+    )
 
-        if not all_margins:
-            adj_lb_list.append(2.50)
-            continue
-
-        # Pad distances if Formline LBHs outnumber direct runs
-        while len(dists) < len(all_margins):
-            dists.append(dists[-1])
-
-        norm_margins = [m / (d / 1000.0) for m, d in zip(all_margins, dists)]
-        adj_lb_list.append(round(sum(norm_margins) / len(norm_margins), 2))
-
-    df["Adj_LBH"] = adj_lb_list
-
-    # Scoring Formula: Rewards Formline Wins & 2nds, penalizes wide Lengths Behind
     df["Model_Score"] = (
         10.0
-        - (df["Adj_LBH"] * 1.35)
+        - (df["Avg_LBH"] * 1.4)
         + (df["Formline_Winners"] * 2.5)
         + (df["Formline_Placers"] * 1.1)
     ).round(2)
@@ -150,8 +132,8 @@ def score_runners(df: pd.DataFrame) -> pd.DataFrame:
 
 # --- Mobile UI ---
 st.markdown(
-    "**Android Steps:** Open Formgrids -> Expand horses -> **Select All &"
-    " Copy** -> Paste below."
+    "**Ready v3:** Copy Formgrids Race Table (`LBH`) + green `Formlines` tab"
+    " and paste below."
 )
 
 if "paste_box" not in st.session_state:
@@ -171,24 +153,22 @@ pasted_data = st.text_area(
     "Tap & hold inside box -> Paste:",
     key="paste_box",
     height=220,
-    placeholder="Paste copied Formgrids text here...",
+    placeholder="Paste copied Formgrids Race Table + Formlines here...",
 )
 
 if analyze_clicked:
     if pasted_data.strip():
-        parsed_df = parse_formgrids_mobile(pasted_data)
+        parsed_df = parse_formgrids_all(pasted_data)
         if parsed_df.empty:
-            st.warning(
-                "Could not detect Formgrids runner blocks. Make sure you copied"
-                " the horse name and Formline table."
-            )
+            st.warning("No runners detected in pasted text.")
         else:
             scored_df = score_runners(parsed_df)
             st.subheader("🏆 Top Rated Runners")
             st.dataframe(
                 scored_df[[
+                    "No",
                     "Horse",
-                    "Adj_LBH",
+                    "Avg_LBH",
                     "Formline_Winners",
                     "Formline_Placers",
                     "Model_Score",
