@@ -6,12 +6,11 @@ st.set_page_config(page_title="SA Formgrids Analyzer", layout="wide")
 st.title("🇿🇦 SA Formline & Lengths Behind Analyzer")
 
 
-def parse_formgrids_all(raw_text: str) -> pd.DataFrame:
+def parse_formgrids_locked(raw_text: str) -> pd.DataFrame:
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    horses = {}
-    current_source_horse = None
+    todays_runners = {}
+    current_runner = None
 
-    # Block UI headers and dropdown text from being treated as horses
     blocked_terms = {
         "COMING OUT TO WIN",
         "COMING OUT TO WIN/2ND",
@@ -30,94 +29,83 @@ def parse_formgrids_all(raw_text: str) -> pd.DataFrame:
         "ENTRIES",
     }
 
-    def ensure_horse(name: str, no: int = 0):
-        name = re.sub(r"\s+", " ", name).strip().upper()
-        if (
-            len(name) < 3
-            or name in blocked_terms
-            or any(term in name for term in ["COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT"])
+    def is_valid_name(name: str) -> bool:
+        name = name.strip().upper()
+        if len(name) < 3 or name in blocked_terms:
+            return False
+        if any(
+            term in name
+            for term in ["COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT"]
         ):
-            return None
-        if name not in horses:
-            horses[name] = {
-                "No": no,
-                "Horse": name,
-                "Margins": [],
-                "Formline_Winners": 0,
-                "Formline_Placers": 0,
-            }
-        elif no > 0 and horses[name]["No"] == 0:
-            horses[name]["No"] = no
-        return name
+            return False
+        return True
 
+    # PASS 1: Identify ONLY the horses actually running in today's race
+    # Matches numbered racecard rows like "1 SECRET ERUPTION" or "2 WHAT THE FLUFF ..."
+    for line in lines:
+        upper_line = line.upper()
+        rc_match = re.match(
+            r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)(?:\s+\(|$|\s+\d|\s+[A-Z][a-z]+)",
+            line,
+        )
+        if rc_match:
+            h_no = int(rc_match.group(1))
+            h_name = re.sub(r"\s+", " ", rc_match.group(2)).strip().upper()
+            if is_valid_name(h_name) and h_name not in todays_runners:
+                todays_runners[h_name] = {
+                    "No": h_no,
+                    "Horse": h_name,
+                    "Margins": [],
+                    "Formline_Winners": 0,
+                    "Formline_Placers": 0,
+                }
+
+    # PASS 2: Attach Lengths Behind & Formlines strictly to Today's Runners
     for i, line in enumerate(lines):
         upper_line = line.upper()
 
-        # 1. Match Race Table Row: "2 WHAT THE FLUFF ... -0.50 87.55"
-        race_row = re.match(
+        # Check if this line introduces one of today's runners (e.g., "· SECRET ERUPTION" or "2 WHAT THE FLUFF")
+        for r_name in todays_runners:
+            if re.match(rf"^(?:[·•\-\*]|\d{{1,2}})\s*{re.escape(r_name)}\b", upper_line):
+                current_runner = r_name
+                break
+
+        # Also check if a past race date header has one of today's runners right underneath
+        if re.match(r"^\d{4}-\d{2}-\d{2}\s+[A-Za-z\s]+\s+\d{3,4}", line):
+            if i + 1 < len(lines):
+                next_upper = re.sub(r"\s+", " ", lines[i + 1]).strip().upper()
+                if next_upper in todays_runners:
+                    current_runner = next_upper
+
+        # Extract LBH from Racecard/Result row for today's runner
+        race_lbh = re.match(
             r"^(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
             line,
         )
-        if race_row:
-            h_no = int(race_row.group(1))
-            h_name = ensure_horse(race_row.group(2), h_no)
-            lbh = float(race_row.group(3))
-            if h_name:
-                horses[h_name]["Margins"].append(0.0 if lbh <= 0 else lbh)
-                current_source_horse = h_name
+        if race_lbh:
+            h_name = re.sub(r"\s+", " ", race_lbh.group(2)).strip().upper()
+            lbh = float(race_lbh.group(3))
+            if h_name in todays_runners:
+                todays_runners[h_name]["Margins"].append(0.0 if lbh <= 0 else lbh)
+                current_runner = h_name
             continue
 
-        # 2. Match Single-Line Formline Row:
-        # "· LUCA DA WHEELS   1   LUCA DA WHEELS   4   1.60   4   57.5"
-        fl_single_line = re.match(
+        # Extract Formline stats and credit them ONLY to the current runner in today's race
+        fl_row = re.match(
             r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
             upper_line,
         )
-        if fl_single_line:
-            runner_coming_out = fl_single_line.group(1).strip()
-            wins = int(fl_single_line.group(2))
-            form_source_horse = fl_single_line.group(3).strip()
-            fin_pos = int(fl_single_line.group(4))
-            lbh = float(fl_single_line.group(5))
+        if fl_row and current_runner in todays_runners:
+            wins = int(fl_row.group(2))
+            fin_pos = int(fl_row.group(4))
+            lbh = float(fl_row.group(5))
 
-            target = ensure_horse(
-                current_source_horse
-                if current_source_horse
-                else form_source_horse
-            )
-            if target:
-                horses[target]["Formline_Winners"] += wins
-                if fin_pos in (2, 3):
-                    horses[target]["Formline_Placers"] += 1
-                horses[target]["Margins"].append(0.0 if lbh <= 0 else lbh)
+            todays_runners[current_runner]["Formline_Winners"] += wins
+            if fin_pos in (2, 3):
+                todays_runners[current_runner]["Formline_Placers"] += 1
+            todays_runners[current_runner]["Margins"].append(0.0 if lbh <= 0 else lbh)
 
-            co_name = ensure_horse(runner_coming_out)
-            if co_name:
-                horses[co_name]["Margins"].append(0.0 if lbh <= 0 else lbh)
-            continue
-
-        # 3. Match Past Race Date Header: "2026-09-18 Fairview 2000 1 (10) 10%"
-        date_row = re.match(
-            r"^\d{4}-\d{2}-\d{2}\s+[A-Za-z\s]+\s+\d{3,4}\s+\d+\s*\(\d+\)",
-            line,
-        )
-        if date_row and i + 1 < len(lines):
-            next_name = ensure_horse(lines[i + 1])
-            if next_name:
-                current_source_horse = next_name
-            continue
-
-        # 4. Match Plain Runner Header: "2 WHAT THE FLUFF" or "· SECRET ERUPTION"
-        plain_header = re.match(
-            r"^(?:(\d{1,2})|[·•\-\*])\s*([A-Z][A-Z\s\'\-]{2,25})$", upper_line
-        )
-        if plain_header:
-            h_no = int(plain_header.group(1)) if plain_header.group(1) else 0
-            h_name = ensure_horse(plain_header.group(2), h_no)
-            if h_name:
-                current_source_horse = h_name
-
-    return pd.DataFrame(list(horses.values()))
+    return pd.DataFrame(list(todays_runners.values()))
 
 
 def score_runners(df: pd.DataFrame) -> pd.DataFrame:
@@ -140,8 +128,8 @@ def score_runners(df: pd.DataFrame) -> pd.DataFrame:
 
 # --- Mobile UI ---
 st.markdown(
-    "**Ready v4:** Copy Formgrids Race Table (`LBH`) + green `Formlines` tab"
-    " and paste below."
+    "**Ready v5:** Paste today's **Racecard** first, then paste the"
+    " **Formlines** below it. Only today's runners will be ranked."
 )
 
 if "paste_box" not in st.session_state:
@@ -161,20 +149,23 @@ pasted_data = st.text_area(
     "Tap & hold inside box -> Paste:",
     key="paste_box",
     height=200,
-    placeholder="Paste copied Formgrids Race Table + Formlines here...",
+    placeholder="1. Paste Racecard (1..6)\n2. Paste Formlines underneath...",
 )
 
 if analyze_clicked:
     if pasted_data.strip():
-        parsed_df = parse_formgrids_all(pasted_data)
+        parsed_df = parse_formgrids_locked(pasted_data)
         if parsed_df.empty:
-            st.warning("No runners detected in pasted text.")
+            st.warning(
+                "No numbered racecard runners detected. Make sure you paste"
+                " the numbered Racecard list first!"
+            )
         else:
             scored_df = score_runners(parsed_df)
-            st.subheader("🏆 Top Rated Runners")
-            # Put Horse and Score first so they fit on a phone screen without scrolling
+            st.subheader("🏆 Today's Ranked Runners")
             st.dataframe(
                 scored_df[[
+                    "No",
                     "Horse",
                     "Score",
                     "Avg_LBH",
