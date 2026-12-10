@@ -245,3 +245,58 @@ with tab1:
                 st.success(f"Saved {total_races} races ({total_runners} runners)! Switch to 'Top 3 Per Race' tab.")
 
     if not st.session_state.sa_scored_df.empty:
+        found_races = sorted(st.session_state.sa_scored_df["Race"].unique())
+        missing = [r for r in range(1, max(found_races) + 1) if r not in found_races]
+        if missing:
+            st.info(f"Missing races so far: {missing} — paste them above to add to this meeting.")
+        st.dataframe(
+            st.session_state.sa_scored_df[["Race", "No", "Horse", "Score", "Alert"]].head(15),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+with tab2:
+    st.subheader("🏆 Top 3 Selections Per Race")
+    if st.session_state.sa_scored_df.empty:
+        st.info("Paste your Formgrids card in **Step 1: Paste Card** first.")
+    else:
+        df_all = st.session_state.sa_scored_df
+        summary_lines = []
+
+        for race_num, group in df_all.groupby("Race"):
+            top3 = group.head(3)
+            picks_str = " | ".join(
+                [f"**#{int(r['No'])} {r['Horse']}** ({r['Score']})" for _, r in top3.iterrows()]
+            )
+            st.success(f"🎯 **Race {int(race_num)}:** {picks_str}")
+
+            plain_picks = " / ".join([f"#{int(r['No'])} {r['Horse']}" for _, r in top3.iterrows()])
+            summary_lines.append(f"R{int(race_num)}: {plain_picks}")
+
+        st.divider()
+        st.markdown("**📋 Quick Copy Summary (Punters Challenge / Notes):**")
+        st.code("\n".join(summary_lines), language="text")
+
+with tab3:
+    st.subheader("📊 Full Field Rankings & Value Alerts")
+    if st.session_state.sa_scored_df.empty:
+        st.info("Paste your Formgrids card in **Step 1: Paste Card** first.")
+    else:
+        df_all = st.session_state.sa_scored_df.copy()
+        only_alerts = st.checkbox(
+            "Show ONLY Alert Runners (🔥 Top Form / ⚡ Strong Finish / 💎 Value)",
+            value=False,
+        )
+
+        if only_alerts:
+            df_all = df_all[df_all["Alert"] != "-"]
+
+        mobile_cols = ["No", "Horse", "Score", "Alert", "Formline_Winners", "Adj_LBH", "SF_Pts", "Formline_Placers"]
+        for race_num, group in df_all.groupby("Race"):
+            with st.expander(f"Race {int(race_num)} ({len(group)} runners)", expanded=True):
+                st.dataframe(
+                    group[[c for c in mobile_cols if c in group.columns]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
