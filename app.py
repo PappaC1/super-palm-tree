@@ -211,29 +211,27 @@ tab1, tab2, tab3 = st.tabs([
     "📊 Full Field & Alerts",
 ])
 
+def clear_all_data():
+    st.session_state.sa_scored_df = pd.DataFrame()
+    st.session_state.sa_paste_input = ""
+
 with tab1:
     st.markdown("**Settings:** Formgrids `% (descending)` · `3 months` · `Immediate + subsequent` · `Wins & 2nds`")
     st.caption("💡 Tip: Paste Card A (and Formlines if desired). Scratched horses are removed automatically.")
 
-    race_override = st.number_input("Race Number (if pasting a single race without a Race header):", min_value=1, max_value=12, value=4)
+    race_override = st.number_input("Race Number (if pasting a single race without a Race header):", min_value=1, max_value=12, value=5)
     pasted_data = st.text_area("Tap & hold inside box -> Paste Formgrids text:", height=190, key="sa_paste_input")
 
     c1, c2 = st.columns([3, 1])
     with c1:
         analyze_clicked = st.button("🚀 Analyze & Save Races", type="primary", use_container_width=True)
     with c2:
-        clear_clicked = st.button("🗑️ Clear", use_container_width=True)
-
-    if clear_clicked:
-        st.session_state.sa_scored_df = pd.DataFrame()
-        st.session_state.sa_paste_input = ""
-        st.rerun()
+        st.button("🗑️ Clear", on_click=clear_all_data, use_container_width=True)
 
     if analyze_clicked:
         if not pasted_data.strip():
             st.error("Paste your copied Formgrids text first.")
         else:
-            # Inject Race header if single-race paste doesn't contain "Race X"
             text_to_parse = pasted_data
             if not re.search(r"\bRACE\s+\d{1,2}\b", text_to_parse, re.IGNORECASE):
                 text_to_parse = f"Race {race_override}\n" + text_to_parse
@@ -247,3 +245,64 @@ with tab1:
                     st.session_state.sa_scored_df = new_scored
                 else:
                     combined = pd.concat([st.session_state.sa_scored_df, new_scored], ignore_index=True)
+                    st.session_state.sa_scored_df = (
+                        combined.drop_duplicates(subset=["Race", "No"], keep="last")
+                        .sort_values(by=["Race", "Score"], ascending=[True, False])
+                        .reset_index(drop=True)
+                    )
+                total_races = st.session_state.sa_scored_df["Race"].nunique()
+                total_runners = len(st.session_state.sa_scored_df)
+                st.success(f"Saved {total_races} races ({total_runners} active runners)! Check 'Top 3 Per Race'.")
+
+    if not st.session_state.sa_scored_df.empty:
+        st.dataframe(
+            st.session_state.sa_scored_df[["Race", "No", "Horse", "Score", "Alert"]].head(16),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+with tab2:
+    st.subheader("🏆 Top 3 Selections Per Race")
+    if st.session_state.sa_scored_df.empty:
+        st.info("Paste your Formgrids card in **Step 1: Paste Card** first.")
+    else:
+        df_all = st.session_state.sa_scored_df
+        summary_lines = []
+
+        for race_num, group in df_all.groupby("Race"):
+            top3 = group.head(3)
+            picks_str = " | ".join(
+                [f"**#{int(r['No'])} {r['Horse']}** ({r['Score']})" for _, r in top3.iterrows()]
+            )
+            st.success(f"🎯 **Race {int(race_num)}:** {picks_str}")
+
+            plain_picks = " / ".join([f"#{int(r['No'])} {r['Horse']}" for _, r in top3.iterrows()])
+            summary_lines.append(f"R{int(race_num)}: {plain_picks}")
+
+        st.divider()
+        st.markdown("**📋 Quick Copy Summary (Punters Challenge / Notes):**")
+        st.code("\n".join(summary_lines), language="text")
+
+with tab3:
+    st.subheader("📊 Full Field Rankings & Value Alerts")
+    if st.session_state.sa_scored_df.empty:
+        st.info("Paste your Formgrids card in **Step 1: Paste Card** first.")
+    else:
+        df_all = st.session_state.sa_scored_df.copy()
+        only_alerts = st.checkbox(
+            "Show ONLY Alert Runners (🔥 Top Form / ⚡ Strong Finish / 💎 Value)",
+            value=False,
+        )
+
+        if only_alerts:
+            df_all = df_all[df_all["Alert"] != "-"]
+
+        mobile_cols = ["No", "Horse", "Score", "Alert", "Adj_LBH", "SF_Pts", "Formline_Winners", "Formline_Placers"]
+        for race_num, group in df_all.groupby("Race"):
+            with st.expander(f"Race {int(race_num)} ({len(group)} runners)", expanded=True):
+                st.dataframe(
+                    group[[c for c in mobile_cols if c in group.columns]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
