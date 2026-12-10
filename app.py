@@ -56,11 +56,8 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
             current_race = r_found
             continue
 
-        m1 = re.search(
-            r"(?:form\d+\.\d+\s+|^\s*)(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)"
-            r"(?:\s+\d{1,3}\s+Bet note|\s+First timer|\s+\(\d+\)|\s+\d{2}(?:\.\d)?\s*\(\d+\)|\s+[2-9]\s+[fcgmr]\b|\s+[A-Z][a-z]+|\s*$)",
-            line,
-        )
+        # Pattern A: "1 HORSE NAME ..." or "1. HORSE NAME ..." on one line
+        m1 = re.match(r"^(?:form\d+\.\d+\s+)?(\d{1,2})[\.\)]?\s+([A-Z][A-Z\s\'\-\*\(\)]{2,32}?)(?:\s+\d|\s+\(|\s+[a-z]|\s*$)", line)
         if m1:
             h_no = int(m1.group(1))
             h_name = clean_horse_name(m1.group(2))
@@ -74,8 +71,9 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
                     }
                 continue
 
-        if re.match(r"^(\d{1,2})$", line) and i + 1 < len(lines):
-            h_no = int(line)
+        # Pattern B: "1" on one line, "HORSE NAME" on the next line
+        if re.match(r"^(\d{1,2})[\.\)]?$", line) and i + 1 < len(lines):
+            h_no = int(re.sub(r"\D", "", line))
             next_line = clean_horse_name(lines[i + 1])
             if 1 <= h_no <= 24 and lines[i + 1].strip().isupper() and is_valid_name(next_line):
                 key = (current_race, h_no)
@@ -85,6 +83,7 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
                         "Margins": [], "Distances": [],
                         "Formline_Winners": 0, "Formline_Placers": 0, "Close_Finishes": 0,
                     }
+
 
     # PASS 2: Extract Distance-Adjusted Margins, Formlines & Closing Momentum
     current_race = 1
