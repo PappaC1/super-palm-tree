@@ -2,8 +2,11 @@ import re
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="SA Formgrids Pro Analyzer (v16)", layout="wide")
-st.title("🇿🇦 SA Formline & Strong Finish Pro (v16)")
+st.set_page_config(page_title="SA Formgrids Pro Analyzer (v17)", page_icon="🇿🇦", layout="centered")
+st.title("🇿🇦 SA Formline & Strong Finish Pro")
+
+if "sa_scored_df" not in st.session_state:
+    st.session_state.sa_scored_df = pd.DataFrame()
 
 def clean_horse_name(raw_name: str) -> str:
     name = re.sub(r"\([A-Z]{2,4}\)", "", raw_name).replace("*", "")
@@ -28,7 +31,11 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
         name = clean_horse_name(name)
         if len(name) < 3 or name in blocked_terms:
             return False
-        if any(t in name for t in ["COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT", "WATCHLIST", "HOLLYWOODBETS", "MAIDEN", "HANDICAP", "PLATE", "STAKES", "TURF CLUB", "PRIZE", "WORK RIDERS"]):
+        if any(t in name for t in [
+            "COMING OUT", "MONTHS", "FORMGRIDS", "COPYRIGHT", "WATCHLIST",
+            "HOLLYWOODBETS", "MAIDEN", "HANDICAP", "PLATE", "STAKES",
+            "TURF CLUB", "PRIZE", "WORK RIDERS"
+        ]):
             return False
         return bool(re.search(r"[A-Z]{2,}", name))
 
@@ -49,14 +56,22 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
             current_race = r_found
             continue
 
-        m1 = re.search(r"(?:form\d+\.\d+\s+|^\s*)(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)(?:\s+\d{1,3}\s+Bet note|\s+First timer|\s+\(\d+\)|\s+\d{2}(?:\.\d)?\s*\(\d+\)|\s+[2-9]\s+[fcgmr]\b|\s+[A-Z][a-z]+|\s*$)", line)
+        m1 = re.search(
+            r"(?:form\d+\.\d+\s+|^\s*)(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)"
+            r"(?:\s+\d{1,3}\s+Bet note|\s+First timer|\s+\(\d+\)|\s+\d{2}(?:\.\d)?\s*\(\d+\)|\s+[2-9]\s+[fcgmr]\b|\s+[A-Z][a-z]+|\s*$)",
+            line,
+        )
         if m1:
             h_no = int(m1.group(1))
             h_name = clean_horse_name(m1.group(2))
             if 1 <= h_no <= 24 and is_valid_name(h_name):
                 key = (current_race, h_no)
                 if key not in races:
-                    races[key] = {"Race": current_race, "No": h_no, "Horse": h_name, "Margins": [], "Distances": [], "Formline_Winners": 0, "Formline_Placers": 0, "Close_Finishes": 0}
+                    races[key] = {
+                        "Race": current_race, "No": h_no, "Horse": h_name,
+                        "Margins": [], "Distances": [],
+                        "Formline_Winners": 0, "Formline_Placers": 0, "Close_Finishes": 0,
+                    }
                 continue
 
         if re.match(r"^(\d{1,2})$", line) and i + 1 < len(lines):
@@ -65,7 +80,11 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
             if 1 <= h_no <= 24 and lines[i + 1].strip().isupper() and is_valid_name(next_line):
                 key = (current_race, h_no)
                 if key not in races:
-                    races[key] = {"Race": current_race, "No": h_no, "Horse": next_line, "Margins": [], "Distances": [], "Formline_Winners": 0, "Formline_Placers": 0, "Close_Finishes": 0}
+                    races[key] = {
+                        "Race": current_race, "No": h_no, "Horse": next_line,
+                        "Margins": [], "Distances": [],
+                        "Formline_Winners": 0, "Formline_Placers": 0, "Close_Finishes": 0,
+                    }
 
     # PASS 2: Extract Distance-Adjusted Margins, Formlines & Closing Momentum
     current_race = 1
@@ -75,15 +94,19 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
             current_race = r_found
             continue
 
-        # Track race distance when mentioned (e.g., 1000m, 1450m, 2000m)
-        dist_m = re.search(r"\b(800|1000|1100|1160|1200|1400|1450|1500|1600|1700|1800|1900|2000|2200|2400|2800|3200)m?\b", line)
+        dist_m = re.search(
+            r"\b(800|1000|1100|1160|1200|1400|1450|1500|1600|1700|1800|1900|2000|2200|2400|2800|3200)m?\b",
+            line,
+        )
         if dist_m:
             active_dist = int(dist_m.group(1))
 
         upper_line = clean_horse_name(line)
 
         for (r_no, h_no), data in races.items():
-            if r_no == current_race and re.search(rf"(?:^|[·•\-\*]|\b{h_no})\s*{re.escape(data['Horse'])}\b", upper_line):
+            if r_no == current_race and re.search(
+                rf"(?:^|[·•\-\*]|\b{h_no})\s*{re.escape(data['Horse'])}\b", upper_line
+            ):
                 current_key = (r_no, h_no)
                 break
 
@@ -94,7 +117,10 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
                     current_key = (r_no, h_no)
                     break
 
-        race_lbh = re.search(r"\b(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}", line)
+        race_lbh = re.search(
+            r"\b(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
+            line,
+        )
         if race_lbh:
             h_no = int(race_lbh.group(1))
             h_name = clean_horse_name(race_lbh.group(2))
@@ -109,7 +135,10 @@ def parse_formgrids_v16(raw_text: str) -> pd.DataFrame:
                 current_key = key
             continue
 
-        fl_row = re.match(r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b", upper_line)
+        fl_row = re.match(
+            r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
+            upper_line,
+        )
         if fl_row and current_key in races:
             wins = int(fl_row.group(2))
             fin_pos = int(fl_row.group(4))
@@ -130,7 +159,6 @@ def score_runners_v16(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
 
-    # 1. Distance-Adjusted Lengths Behind (normalized per 1000m)
     def calc_adj_lbh(row):
         margins = row["Margins"]
         dists = row["Distances"]
@@ -141,7 +169,6 @@ def score_runners_v16(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Adj_LBH"] = df.apply(calc_adj_lbh, axis=1)
 
-    # 2. Strong Finish Momentum Index
     def calc_strong_finish(row):
         margins = row["Margins"]
         improvement = max(0.0, (sum(margins[1:]) / len(margins[1:])) - margins[0]) if len(margins) >= 2 else 0.0
@@ -149,7 +176,6 @@ def score_runners_v16(df: pd.DataFrame) -> pd.DataFrame:
 
     df["SF_Pts"] = df.apply(calc_strong_finish, axis=1)
 
-    # 3. Calibrated v16 Winning Weights
     df["Score"] = (
         10.0
         - (df["Adj_LBH"] * 0.95)
@@ -158,7 +184,6 @@ def score_runners_v16(df: pd.DataFrame) -> pd.DataFrame:
         + df["SF_Pts"]
     ).round(2)
 
-    # 4. Automatic Value & Roughie Alert Badges
     def assign_tag(row):
         tags = []
         if row["Formline_Winners"] >= 4:
@@ -170,42 +195,53 @@ def score_runners_v16(df: pd.DataFrame) -> pd.DataFrame:
         return " | ".join(tags) if tags else "-"
 
     df["Alert"] = df.apply(assign_tag, axis=1)
-    return df.sort_values(by=["Race", "Score"], ascending=[True, False])
+    return df.sort_values(by=["Race", "Score"], ascending=[True, False]).reset_index(drop=True)
 
-# --- Mobile UI ---
-st.markdown("**Ready v16:** Paste Formgrids `Racecard` + `Formlines` (`% desc`, `3m`, `Imm+Sub`, `Wins & 2nds`).")
-if "paste_box_v16" not in st.session_state:
-    st.session_state["paste_box_v16"] = ""
+# ==========================================
+# MOBILE TABS UI (HKJC-STYLE LAYOUT)
+# ==========================================
+tab1, tab2, tab3 = st.tabs([
+    "📋 Step 1: Paste Card",
+    "🏆 Top 3 Per Race",
+    "📊 Full Field & Alerts",
+])
 
-col1, col2 = st.columns([1, 1])
-with col1:
-    analyze_clicked = st.button("🚀 Analyze Runners", type="primary", use_container_width=True)
-with col2:
-    if st.button("🗑️ Clear Box", use_container_width=True):
-        st.session_state["paste_box_v16"] = ""
+with tab1:
+    st.markdown("**Settings:** Formgrids `% (descending)` · `3 months` · `Immediate + subsequent` · `Wins & 2nds`")
+    st.caption("💡 Tip: You can paste the full meeting at once or paste races in batches—the app saves all races in memory.")
+
+    pasted_data = st.text_area("Tap & hold inside box -> Paste Formgrids text:", height=190, key="sa_paste_input")
+
+    c1, c2 = st.columns([3, 1])
+    with c1:
+        analyze_clicked = st.button("🚀 Analyze & Save Races", type="primary", use_container_width=True)
+    with c2:
+        clear_clicked = st.button("🗑️ Clear", use_container_width=True)
+
+    if clear_clicked:
+        st.session_state.sa_scored_df = pd.DataFrame()
         st.rerun()
 
-pasted_data = st.text_area("Tap & hold inside box -> Paste:", key="paste_box_v16", height=200)
-
-if analyze_clicked:
-    if not pasted_data.strip():
-        st.error("Paste your copied Formgrids text first.")
-    else:
-        parsed_df = parse_formgrids_v16(pasted_data)
-        if parsed_df.empty:
-            st.warning("No runners detected. Make sure you copied the Racecard horse list.")
+    if analyze_clicked:
+        if not pasted_data.strip():
+            st.error("Paste your copied Formgrids text first.")
         else:
-            scored_df = score_runners_v16(parsed_df)
-            st.subheader("🎯 Top Selection Per Race")
-            top_picks = scored_df.groupby("Race", as_index=False).first()
-            st.dataframe(top_picks[["Race", "No", "Horse", "Score", "Alert", "Adj_LBH", "Formline_Winners"]], use_container_width=True, hide_index=True)
+            parsed_df = parse_formgrids_v16(pasted_data)
+            if parsed_df.empty:
+                st.warning("No runners detected. Make sure you copied the Racecard horse list.")
+            else:
+                new_scored = score_runners_v16(parsed_df)
+                if st.session_state.sa_scored_df.empty:
+                    st.session_state.sa_scored_df = new_scored
+                else:
+                    combined = pd.concat([st.session_state.sa_scored_df, new_scored], ignore_index=True)
+                    st.session_state.sa_scored_df = (
+                        combined.drop_duplicates(subset=["Race", "No"], keep="last")
+                        .sort_values(by=["Race", "Score"], ascending=[True, False])
+                        .reset_index(drop=True)
+                    )
+                total_races = st.session_state.sa_scored_df["Race"].nunique()
+                total_runners = len(st.session_state.sa_scored_df)
+                st.success(f"Saved {total_races} races ({total_runners} runners)! Switch to 'Top 3 Per Race' tab.")
 
-            found_races = set(scored_df["Race"].unique())
-            missing = [r for r in range(1, max(found_races) + 1) if r not in found_races]
-            if missing:
-                st.info(f"Note: Races {missing} were not found in the pasted text.")
-
-            st.subheader("📋 Full Field Rankings")
-            for race_num, group in scored_df.groupby("Race"):
-                with st.expander(f"Race {race_num} ({len(group)} runners)", expanded=True):
-                    st.dataframe(group[["No", "Horse", "Score", "Alert", "Adj_LBH", "SF_Pts", "Formline_Winners", "Formline_Placers"]], use_container_width=True, hide_index=True)
+    if not st.session_state.sa_scored_df.empty:
