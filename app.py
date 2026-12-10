@@ -219,7 +219,9 @@ with tab1:
 
     if clear_clicked:
         st.session_state.sa_scored_df = pd.DataFrame()
+        st.session_state.sa_paste_input = ""
         st.rerun()
+
 
     if analyze_clicked:
         if not pasted_data.strip():
